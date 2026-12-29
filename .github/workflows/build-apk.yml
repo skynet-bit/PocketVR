@@ -92,10 +92,33 @@ jobs:
             steamvr-driver/driver.vrdrivermanifest
             steamvr-driver/resources
 
+  build-steamvr-driver-windows:
+    name: Build SteamVR OpenVR Driver (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure and compile Windows DLL
+        run: |
+          cmake -S steamvr-driver -B build/driver-win -A x64
+          cmake --build build/driver-win --config Release
+          Get-ChildItem build/driver-win/Release
+
+      - name: Upload Windows SteamVR driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketvr-steamvr-driver-win64
+          path: |
+            build/driver-win/Release/driver_pocketvr.dll
+            steamvr-driver/driver.vrdrivermanifest
+            steamvr-driver/install_windows.bat
+            steamvr-driver/resources
+
   publish-release:
     name: Publish GitHub Release Assets
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ build-android-apk, test-pc-server, build-steamvr-driver ]
+    needs: [ build-android-apk, test-pc-server, build-steamvr-driver, build-steamvr-driver-windows ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -107,11 +130,17 @@ jobs:
           name: PocketVR-debug-apk
           path: release-assets
 
-      - name: Download SteamVR driver artifact
+      - name: Download Linux SteamVR driver artifact
         uses: actions/download-artifact@v4
         with:
           name: pocketvr-steamvr-driver-linux
-          path: driver-artifact
+          path: driver-artifact-linux
+
+      - name: Download Windows SteamVR driver artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketvr-steamvr-driver-win64
+          path: driver-artifact-win
 
       - name: Package PC server and SteamVR driver bundles
         run: |
@@ -124,7 +153,12 @@ jobs:
           out = Path("release-assets")
           out.mkdir(exist_ok=True)
 
-          # PC companion server zip
+          linux_so = next(Path("driver-artifact-linux").rglob("driver_pocketvr.so"))
+          win_dll = next(Path("driver-artifact-win").rglob("driver_pocketvr.dll"))
+          print(f"Found Linux driver: {linux_so}")
+          print(f"Found Windows driver: {win_dll}")
+
+          # PC companion server zip (includes Windows start_windows.bat)
           with zipfile.ZipFile(out / f"PocketVR-pc-server-{tag}.zip", "w", zipfile.ZIP_DEFLATED) as zf:
               for p in sorted((root / "pc-server").rglob("*")):
                   if p.is_file() and "__pycache__" not in p.parts and not p.name.endswith(".pyc"):
@@ -132,9 +166,20 @@ jobs:
               for extra in ("README.md", "PROTOCOL.md"):
                   zf.write(root / extra, arcname=extra)
 
+          # Compiled Windows x64 SteamVR driver bundle
+          with zipfile.ZipFile(out / f"PocketVR-steamvr-driver-win64-{tag}.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              zf.write(win_dll, arcname="pocketvr/bin/win64/driver_pocketvr.dll")
+              zf.write(root / "steamvr-driver/driver.vrdrivermanifest", arcname="pocketvr/driver.vrdrivermanifest")
+              zf.write(root / "steamvr-driver/install_windows.bat", arcname="pocketvr/install_windows.bat")
+              for p in sorted((root / "steamvr-driver/resources").rglob("*")):
+                  if p.is_file():
+                      zf.write(p, arcname=f"pocketvr/{p.relative_to(root / 'steamvr-driver')}")
+              zf.write(root / "PROTOCOL.md", arcname="pocketvr/PROTOCOL.md")
+              zf.write(root / "README.md", arcname="pocketvr/README.md")
+
           # Compiled Linux SteamVR driver bundle
           with tarfile.open(out / f"PocketVR-steamvr-driver-linux-{tag}.tar.gz", "w:gz") as tf:
-              tf.add(Path("driver-artifact/driver_pocketvr.so"), arcname="pocketvr/bin/linux64/driver_pocketvr.so")
+              tf.add(linux_so, arcname="pocketvr/bin/linux64/driver_pocketvr.so")
               tf.add(root / "steamvr-driver/driver.vrdrivermanifest", arcname="pocketvr/driver.vrdrivermanifest")
               tf.add(root / "steamvr-driver/resources", arcname="pocketvr/resources")
               tf.add(root / "PROTOCOL.md", arcname="pocketvr/PROTOCOL.md")
@@ -156,6 +201,7 @@ jobs:
           files: |
             release-assets/PocketVR-debug.apk
             release-assets/PocketVR-pc-server-*.zip
+            release-assets/PocketVR-steamvr-driver-win64-*.zip
             release-assets/PocketVR-steamvr-driver-linux-*.tar.gz
             release-assets/PocketVR-steamvr-driver-src-*.zip
           generate_release_notes: false
