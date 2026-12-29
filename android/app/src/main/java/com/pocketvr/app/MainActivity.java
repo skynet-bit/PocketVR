@@ -52,6 +52,25 @@ public final class MainActivity extends Activity {
         renderDiscoveredHosts();
 
         findViewById(R.id.btnEnterVr).setOnClickListener(v -> launchWithCamera(VrActivity.class));
+        Button btnVirtual = findViewById(R.id.btnModeVirtual);
+        Button btnMixed = findViewById(R.id.btnModeMixed);
+        Runnable refreshRealityBtns = () -> {
+            int cyan = getResources().getColor(R.color.accent_cyan, getTheme());
+            int muted = getResources().getColor(R.color.text_secondary, getTheme());
+            btnVirtual.setTextColor(config.passthroughEnabled ? muted : cyan);
+            btnMixed.setTextColor(config.passthroughEnabled ? cyan : muted);
+        };
+        refreshRealityBtns.run();
+        btnVirtual.setOnClickListener(v -> {
+            config.passthroughEnabled = false;
+            config.save(this);
+            refreshRealityBtns.run();
+        });
+        btnMixed.setOnClickListener(v -> {
+            config.passthroughEnabled = true;
+            config.save(this);
+            refreshRealityBtns.run();
+        });
         findViewById(R.id.btnTrackingPreview).setOnClickListener(v -> launchWithCamera(TrackingPreviewActivity.class));
         findViewById(R.id.btnCalibration).setOnClickListener(v -> {
             saveIp();
@@ -88,6 +107,12 @@ public final class MainActivity extends Activity {
         config = VrConfig.load(this);
         edtServerIp.setText(config.serverHost);
         updateProfileSummary();
+        Button btnVirtual = findViewById(R.id.btnModeVirtual);
+        Button btnMixed = findViewById(R.id.btnModeMixed);
+        int cyan = getResources().getColor(R.color.accent_cyan, getTheme());
+        int muted = getResources().getColor(R.color.text_secondary, getTheme());
+        btnVirtual.setTextColor(config.passthroughEnabled ? muted : cyan);
+        btnMixed.setTextColor(config.passthroughEnabled ? cyan : muted);
         discovery.start();
     }
 

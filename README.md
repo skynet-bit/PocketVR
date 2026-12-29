@@ -65,14 +65,24 @@ Then run `pocketvr_server.py --forward-steamvr 127.0.0.1:9946` (or let SteamVR r
 
 ---
 
+## Meta Quest-Style VR / MR Home (Before Connecting)
+
+Launching **Enter VR Home** places you in a stereoscopic 3D sanctuary **before** connecting to a PC:
+- **Virtual ↔ Mixed Reality toggle:** Switch anytime between 3 virtual environments (**Horizon**, **Midnight**, **Solar**) and live rear-camera **Mixed Reality (MR)** passthrough — right from the launch hub, Quick Settings panel, bottom Dock bar, or **Volume Up**.
+- **Move panels with hands:** Pinch or make a fist on any panel's **bottom grab pill** or **top header bar** to drag it smoothly in 3D space (panels automatically face you).
+- **Scale panels with hands:** Either drag the **bottom-right corner grip (`↘`)** with one hand, OR **pinch with both hands** simultaneously to scale smoothly (`55%–185%`).
+- **Click & Connect:** Point and pinch buttons on the **SteamVR / PC Connect** panel to pick a LAN-discovered PC, switch to USB mode, choose resolution/FPS presets, and click **CONNECT TO PC**.
+
 ## Rear-Camera Controls
 
-| Gesture / Action | VR Controller Mapping |
-|------------------|----------------------|
+| Gesture / Action | VR Home / Controller Mapping |
+|------------------|------------------------------|
 | **Head rotation + room optical flow** | 6DoF HMD pose (OpenVR `+X` right, `+Y` up, `-Z` forward) |
-| **Index pinch (2 tips / contraction)** | Trigger (`0..1` + click) + virtual thumbstick drag |
+| **Index pinch (2 tips / contraction)** | Click Home UI / Trigger (`0..1` + click) + virtual thumbstick drag |
+| **Pinch panel grab bar / header** | Move floating UI panel in 3D space |
+| **Corner grip `↘` or 2-hand pinch** | Scale floating UI panel (`55%–185%`) |
 | **Fist (closed hand)** | Grip / Grab (`0..1` + click) |
 | **Point (1 extended tip)** | Laser aim / ready trigger |
 | **Open palm raised high** | System / Menu button |
-| **Volume Down / Double-tap in VR** | Recenter orientation & playspace |
-| **Volume Up in VR** | Toggle rear-camera MR passthrough |
+| **Volume Down / Double-tap in VR** | Recenter orientation, playspace & Home panel layout |
+| **Volume Up in VR** | Toggle Virtual Home (VR) ↔ Mixed Reality (MR) passthrough |

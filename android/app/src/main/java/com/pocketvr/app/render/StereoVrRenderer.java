@@ -7,6 +7,7 @@ import android.opengl.GLSurfaceView;
 import android.util.Log;
 import android.view.Surface;
 
+import com.pocketvr.app.home.VrHomeScene;
 import com.pocketvr.app.model.HeadPose;
 import com.pocketvr.app.model.TrackingSnapshot;
 import com.pocketvr.app.model.VrConfig;
@@ -20,9 +21,11 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /**
- * OpenGL ES 3.0 side-by-side stereo renderer with Brown-Conrady lens distortion,
- * Asynchronous Timewarp (ATW) reprojection, optional rear-camera MR passthrough, and
- * real-time hand controller cursor overlays.
+ * OpenGL ES 3.0 side-by-side stereo renderer hosting two seamless modes:
+ * 1. Meta Quest-style 3D VR/MR Home (before PCVR connection or when user returns Home)
+ *    with floating frosted-glass panels that can be clicked, moved, and scaled with hands.
+ * 2. Zero-copy PCVR H.264/HEVC video stream with Brown-Conrady barrel distortion,
+ *    chromatic aberration correction, Asynchronous Timewarp (ATW), and optional MR passthrough.
  */
 public final class StereoVrRenderer implements GLSurfaceView.Renderer {
     private static final String TAG = "StereoVrRenderer";
@@ -33,6 +36,8 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
 
     private final VrConfig config;
     private final TrackingEngine tracking;
+    private final VrHomeScene homeScene;
+    private final VrHomeRenderer homeRenderer;
     private final SurfaceReadyListener surfaceListener;
 
     private int program;
@@ -48,6 +53,7 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
     private volatile boolean cameraFrameAvailable = false;
     private volatile boolean hasReceivedVideo = false;
     private volatile long lastVideoFrameMs = 0L;
+    private volatile boolean forceHomeOverlay = true;
 
     private final Object quatLock = new Object();
     private float renQx, renQy, renQz, renQw = 1f;
@@ -57,22 +63,37 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
     private final TrackingSnapshot snap = new TrackingSnapshot();
 
     private int width = 1920, height = 1080;
-    private long startTimeNs = System.nanoTime();
+    private final long startTimeNs = System.nanoTime();
     private int fpsCounter = 0;
     private long fpsStartMs = System.currentTimeMillis();
     public volatile float renderFps = 0f;
 
-    // Uniform locations
+    // Uniform locations for video pass
     private int uHasVideo, uDistortionOn, uPassthroughOn, uPassthroughAlpha;
     private int uK1, uK2, uChromatic, uScale, uLensCenterOffset, uIsRightEye;
     private int uTimewarpShift, uTime, uHeadYawPitch;
     private int uLeftHandUv, uRightHandUv, uHandTracked, uHandTrigger;
     private int uVideoTex, uCameraTex;
 
-    public StereoVrRenderer(VrConfig config, TrackingEngine tracking, SurfaceReadyListener listener) {
+    public StereoVrRenderer(
+            VrConfig config,
+            TrackingEngine tracking,
+            VrHomeScene homeScene,
+            SurfaceReadyListener listener) {
         this.config = config;
         this.tracking = tracking;
+        this.homeScene = homeScene;
+        this.homeRenderer = new VrHomeRenderer();
         this.surfaceListener = listener;
+    }
+
+    public void setForceHomeOverlay(boolean showHome) {
+        this.forceHomeOverlay = showHome;
+    }
+
+    public boolean isShowingHome() {
+        boolean videoActive = hasReceivedVideo && (System.currentTimeMillis() - lastVideoFrameMs) < 1500L;
+        return forceHomeOverlay || !videoActive;
     }
 
     public void notifyVideoFramePose(float qx, float qy, float qz, float qw) {
@@ -89,6 +110,7 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         program = buildProgram(Shaders.STEREO_VERTEX, Shaders.STEREO_FRAGMENT);
         cacheUniforms();
         setupQuadVao();
+        homeRenderer.initGl();
 
         videoTexId = createExternalTexture();
         cameraTexId = createExternalTexture();
@@ -130,23 +152,44 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         snap.head.qy = curQuat[1];
         snap.head.qz = curQuat[2];
         snap.head.qw = curQuat[3];
+
+        boolean videoActive = hasReceivedVideo && (System.currentTimeMillis() - lastVideoFrameMs) < 1500L;
+
+        if ((forceHomeOverlay || !videoActive) && homeScene != null) {
+            // Update hand rays, button hovers/clicks, panel moving, and scaling on GL thread
+            homeScene.update(snap, renderFps);
+            homeRenderer.renderStereo(width, height, cameraTexId, config, snap.head, homeScene);
+        } else {
+            renderVideoStream(videoActive);
+        }
+
+        fpsCounter++;
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - fpsStartMs >= 1000L) {
+            renderFps = fpsCounter * 1000f / Math.max(1L, nowMs - fpsStartMs);
+            fpsCounter = 0;
+            fpsStartMs = nowMs;
+        }
+    }
+
+    private void renderVideoStream(boolean videoActive) {
         snap.head.toEulerDegrees(euler);
 
-        // Compute Asynchronous Timewarp shift between rendered frame pose and live head pose
         float twX = 0f, twY = 0f;
-        boolean videoActive = hasReceivedVideo && (System.currentTimeMillis() - lastVideoFrameMs) < 1500L;
         if (config.timewarpEnabled && videoActive) {
             float rx, ry, rz, rw;
             synchronized (quatLock) {
                 rx = renQx; ry = renQy; rz = renQz; rw = renQw;
             }
             HeadPose.computeDeltaQuat(curQuat[0], curQuat[1], curQuat[2], curQuat[3], rx, ry, rz, rw, deltaQuat);
-            // Small-angle tangent shift matching headset FOV
             float fovScale = 1.0f / (float) Math.tan(Math.toRadians(config.fovDegrees * 0.5));
             twX = clamp(deltaQuat[1] * 2f * fovScale * 0.45f, -0.18f, 0.18f);
             twY = clamp(-deltaQuat[0] * 2f * fovScale * 0.45f, -0.18f, 0.18f);
         }
 
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST);
+        GLES30.glDisable(GLES30.GL_BLEND);
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
         GLES30.glUseProgram(program);
 
@@ -167,14 +210,12 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         GLES30.glUniform1f(uChromatic, config.chromaticAberration);
         GLES30.glUniform1f(uScale, config.lensScale);
 
-        // Lens center shift derived from IPD (64mm nominal => 0 offset)
         float ipdShift = (config.ipdMeters - 0.064f) * 3.2f;
         GLES30.glUniform2f(uLensCenterOffset, ipdShift, 0f);
         GLES30.glUniform2f(uTimewarpShift, twX, twY);
         GLES30.glUniform1f(uTime, (System.nanoTime() - startTimeNs) * 1e-9f);
         GLES30.glUniform2f(uHeadYawPitch, -euler[1] / 60f, euler[0] / 45f);
 
-        // Hand HUD cursors
         boolean showHud = config.showHandHud;
         GLES30.glUniform2f(uLeftHandUv, snap.leftDet.cx, 1f - snap.leftDet.cy);
         GLES30.glUniform2f(uRightHandUv, snap.rightDet.cx, 1f - snap.rightDet.cy);
@@ -186,28 +227,19 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(vao);
         int halfW = width / 2;
 
-        // Left eye
         GLES30.glViewport(0, 0, halfW, height);
         GLES30.glUniform1i(uIsRightEye, 0);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
 
-        // Right eye
         GLES30.glViewport(halfW, 0, width - halfW, height);
         GLES30.glUniform1i(uIsRightEye, 1);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
 
         GLES30.glBindVertexArray(0);
-
-        fpsCounter++;
-        long nowMs = System.currentTimeMillis();
-        if (nowMs - fpsStartMs >= 1000L) {
-            renderFps = fpsCounter * 1000f / Math.max(1L, nowMs - fpsStartMs);
-            fpsCounter = 0;
-            fpsStartMs = nowMs;
-        }
     }
 
     public void release() {
+        homeRenderer.release();
         if (videoSurface != null) { videoSurface.release(); videoSurface = null; }
         if (videoSurfaceTex != null) { videoSurfaceTex.release(); videoSurfaceTex = null; }
         if (cameraSurface != null) { cameraSurface.release(); cameraSurface = null; }

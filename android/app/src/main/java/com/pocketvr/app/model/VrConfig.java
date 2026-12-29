@@ -31,8 +31,9 @@ public final class VrConfig {
     public boolean distortionEnabled = true;
     public boolean timewarpEnabled = true;
     public boolean passthroughEnabled = false;
-    public float passthroughOpacity = 0.22f;
+    public float passthroughOpacity = 0.85f;
     public boolean showHandHud = true;
+    public int homeTheme = 0;                // 0=Horizon, 1=Midnight, 2=Solar
 
     // Streaming
     public int streamWidth = 1920;
@@ -69,6 +70,7 @@ public final class VrConfig {
         c.passthroughEnabled = p.getBoolean("passthroughEnabled", c.passthroughEnabled);
         c.passthroughOpacity = p.getFloat("passthroughOpacity", c.passthroughOpacity);
         c.showHandHud = p.getBoolean("showHandHud", c.showHandHud);
+        c.homeTheme = p.getInt("homeTheme", c.homeTheme);
 
         c.streamWidth = p.getInt("streamWidth", c.streamWidth);
         c.streamHeight = p.getInt("streamHeight", c.streamHeight);
@@ -103,6 +105,7 @@ public final class VrConfig {
                 .putBoolean("passthroughEnabled", passthroughEnabled)
                 .putFloat("passthroughOpacity", passthroughOpacity)
                 .putBoolean("showHandHud", showHandHud)
+                .putInt("homeTheme", homeTheme)
                 .putInt("streamWidth", streamWidth)
                 .putInt("streamHeight", streamHeight)
                 .putInt("targetFps", targetFps)
