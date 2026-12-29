@@ -2,10 +2,10 @@ name: Build PocketVR APK & Drivers
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, setup ]
     tags: [ 'v*' ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, setup ]
   workflow_dispatch:
 
 permissions:
