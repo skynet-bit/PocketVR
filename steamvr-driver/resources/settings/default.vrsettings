@@ -1,0 +1,10 @@
+{
+  "driver_pocketvr": {
+    "enable": true,
+    "trackingPort": 9946,
+    "renderWidth": 1920,
+    "renderHeight": 1080,
+    "displayFrequency": 60,
+    "ipdMeters": 0.064
+  }
+}

@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_dark">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Optics &amp; Tracking Calibration"
+            android:textColor="@color/text_primary"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="12dp" />
+
+        <com.pocketvr.app.ui.LensPreviewView
+            android:id="@+id/lensPreview"
+            android:layout_width="match_parent"
+            android:layout_height="160dp"
+            android:layout_marginBottom="16dp" />
+
+        <!-- Optics Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:layout_marginBottom="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="LENS OPTICS"
+                android:textColor="@color/accent_cyan"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:id="@+id/lblIpd"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="IPD: 64 mm"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekIpd"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="20"
+                android:layout_marginBottom="10dp" />
+
+            <TextView
+                android:id="@+id/lblK1"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Distortion K1: 0.22"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekK1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="80"
+                android:layout_marginBottom="10dp" />
+
+            <TextView
+                android:id="@+id/lblK2"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Distortion K2: 0.24"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekK2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="80"
+                android:layout_marginBottom="10dp" />
+
+            <TextView
+                android:id="@+id/lblFov"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="FOV: 95°"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekFov"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="50"
+                android:layout_marginBottom="8dp" />
+
+            <Switch
+                android:id="@+id/swDistortion"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Enable Barrel Distortion Shader"
+                android:textColor="@color/text_primary" />
+
+            <Switch
+                android:id="@+id/swTimewarp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Asynchronous Timewarp (ATW)"
+                android:textColor="@color/text_primary" />
+
+            <Switch
+                android:id="@+id/swHandHud"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Show Hand Cursors in VR"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+
+        <!-- Tracking Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:layout_marginBottom="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="TRACKING &amp; HANDS"
+                android:textColor="@color/accent_cyan"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:layout_marginBottom="8dp" />
+
+            <RadioGroup
+                android:id="@+id/rgTrackingMode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp">
+                <RadioButton
+                    android:id="@+id/rbVioHands"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Rear-Cam 6DoF VIO + Hand Controllers"
+                    android:textColor="@color/text_primary" />
+                <RadioButton
+                    android:id="@+id/rbImuHands"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="IMU 3DoF Head + Rear-Cam Hands"
+                    android:textColor="@color/text_primary" />
+                <RadioButton
+                    android:id="@+id/rbImuOnly"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="IMU Only (Lowest Battery / Latency)"
+                    android:textColor="@color/text_primary" />
+            </RadioGroup>
+
+            <TextView
+                android:id="@+id/lblVioSens"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Head Position Scale: 1.0x"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekVioSens"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="20"
+                android:layout_marginBottom="10dp" />
+
+            <TextView
+                android:id="@+id/lblSkinThresh"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Hand Skin Sensitivity: 1.0x"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekSkinThresh"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="16"
+                android:layout_marginBottom="8dp" />
+
+            <Switch
+                android:id="@+id/swMirrorHands"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Swap Left / Right Hands"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+
+        <!-- Video Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:layout_marginBottom="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="VIDEO ENCODING"
+                android:textColor="@color/accent_cyan"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:id="@+id/lblBitrate"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Bitrate: 12 Mbps"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+            <SeekBar
+                android:id="@+id/seekBitrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="30"
+                android:layout_marginBottom="10dp" />
+
+            <Switch
+                android:id="@+id/swHevc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Use HEVC (H.265) if supported"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btnSaveCal"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:background="@drawable/bg_button_primary"
+            android:text="SAVE &amp; RETURN"
+            android:textColor="#071019"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</ScrollView>

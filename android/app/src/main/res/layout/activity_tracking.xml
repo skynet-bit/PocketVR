@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <TextureView
+        android:id="@+id/cameraPreviewTex"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <com.pocketvr.app.ui.TrackingOverlayView
+        android:id="@+id/trackingOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="16dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnPrevRecenter"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_button_secondary"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:text="Recenter"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_cyan"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnPrevClose"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_button_secondary"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:text="Close"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+    </LinearLayout>
+</FrameLayout>

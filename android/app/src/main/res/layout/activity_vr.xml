@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <android.opengl.GLSurfaceView
+        android:id="@+id/vrGlSurface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Subtle top center HUD pill (toggleable / auto-dimmed) -->
+    <TextView
+        android:id="@+id/txtVrHud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="10dp"
+        android:background="#88090D16"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
+        android:text="PocketVR • Connecting..."
+        android:textColor="#CC00E5FF"
+        android:textSize="11sp" />
+
+    <!-- Quick VR Bar at bottom edge -->
+    <LinearLayout
+        android:id="@+id/vrControlsBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="10dp"
+        android:orientation="horizontal"
+        android:background="#99090D16"
+        android:padding="6dp">
+
+        <Button
+            android:id="@+id/btnVrRecenter"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_button_secondary"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="Recenter"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnVrPassthrough"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_button_secondary"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="MR Cam"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_cyan"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnVrDistortion"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_button_secondary"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="Lens"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnVrExit"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_button_secondary"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="Exit"
+            android:textAllCaps="false"
+            android:textColor="@color/status_red"
+            android:textSize="11sp" />
+    </LinearLayout>
+</FrameLayout>

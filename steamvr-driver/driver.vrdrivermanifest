@@ -1,0 +1,7 @@
+{
+  "alwaysActivate": true,
+  "name": "pocketvr",
+  "directory": "",
+  "resourceOnly": false,
+  "hmd_presence": []
+}

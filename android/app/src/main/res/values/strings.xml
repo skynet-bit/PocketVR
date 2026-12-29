@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketVR</string>
+    <string name="tagline">PCVR • SteamVR • Rear-Camera 6DoF &amp; Hands</string>
+    <string name="enter_vr">ENTER VR SESSION</string>
+    <string name="tracking_preview">Tracking &amp; Hand Preview</string>
+    <string name="calibration">Optics &amp; Settings</string>
+    <string name="scan_pcs">Scan LAN</string>
+    <string name="usb_mode">USB Mode</string>
+    <string name="camera_permission_needed">Camera permission is required for rear-camera head and hand tracking.</string>
+</resources>

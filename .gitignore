@@ -1,0 +1,23 @@
+# Build outputs
+build/
+dist/
+*.apk
+*.ap_
+*.dex
+*.class
+*.keystore
+*.idsig
+android/.gradle/
+android/app/build/
+android/local.properties
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# C++ / IDE
+.idea/
+.vscode/
+*.swp
+.DS_Store
