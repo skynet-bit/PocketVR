@@ -8,6 +8,7 @@ import android.util.Log;
 import com.pocketvr.app.home.SpatialPanel;
 import com.pocketvr.app.home.VrHomeScene;
 import com.pocketvr.app.model.HeadPose;
+import com.pocketvr.app.model.TrackingSnapshot;
 import com.pocketvr.app.model.VrConfig;
 
 import java.nio.ByteBuffer;
@@ -16,13 +17,15 @@ import java.nio.FloatBuffer;
 
 /**
  * Renders the Meta Quest-style 3D VR/MR Home into per-eye offscreen FBOs with real stereoscopic
- * IPD parallax, then blits both eyes through the Brown-Conrady barrel distortion shader.
+ * IPD parallax, guaranteed MR camera passthrough (SurfaceTexture matrix + RGBA fallback),
+ * floating frosted-glass UI panels, articulated 3D virtual hands, and barrel distortion blit.
  */
 public final class VrHomeRenderer {
     private static final String TAG = "VrHomeRenderer";
 
-    private int envProg, panelProg, lineProg, blitProg;
+    private int envProg, panelProg, handProg, lineProg, blitProg;
     private int quad2dVao, panelQuadVao, lineVao, lineVbo;
+    private final VirtualHandRenderer handRenderer = new VirtualHandRenderer();
 
     // Offscreen per-eye FBOs (left=0, right=1)
     private final int[] fbo = new int[2];
@@ -31,7 +34,8 @@ public final class VrHomeRenderer {
     private int fboW = 0, fboH = 0;
 
     // Uniform locations
-    private int envInvProj, envCamRot, envCamTex, envPassthrough, envAlpha, envTheme, envTime, envCamPos;
+    private int envInvProj, envCamRot, envCamTex, envCamRgbaTex, envCamTexMatrix;
+    private int envUseRgbaFallback, envCameraReady, envPassthrough, envAlpha, envTheme, envTime, envCamPos;
     private int panelMvp, panelTex;
     private int lineVp, lineColor, linePointSize;
     private int blitEyeTex, blitDistOn, blitK1, blitK2, blitCA, blitScale, blitOffset, blitIsRight;
@@ -59,12 +63,19 @@ public final class VrHomeRenderer {
     public void initGl() {
         envProg = buildProgram(HomeShaders.ENV_VERTEX, HomeShaders.ENV_FRAGMENT);
         panelProg = buildProgram(HomeShaders.PANEL_VERTEX, HomeShaders.PANEL_FRAGMENT);
+        handProg = buildProgram(HomeShaders.HAND_VERTEX, HomeShaders.HAND_FRAGMENT);
         lineProg = buildProgram(HomeShaders.LINE_VERTEX, HomeShaders.LINE_FRAGMENT);
         blitProg = buildProgram(HomeShaders.BLIT_VERTEX, HomeShaders.BLIT_FRAGMENT);
+
+        handRenderer.initGl(handProg);
 
         envInvProj = GLES30.glGetUniformLocation(envProg, "uInvProj");
         envCamRot = GLES30.glGetUniformLocation(envProg, "uCamRotWorld");
         envCamTex = GLES30.glGetUniformLocation(envProg, "uCameraTex");
+        envCamRgbaTex = GLES30.glGetUniformLocation(envProg, "uCameraRgbaTex");
+        envCamTexMatrix = GLES30.glGetUniformLocation(envProg, "uCamTexMatrix");
+        envUseRgbaFallback = GLES30.glGetUniformLocation(envProg, "uUseRgbaFallback");
+        envCameraReady = GLES30.glGetUniformLocation(envProg, "uCameraReady");
         envPassthrough = GLES30.glGetUniformLocation(envProg, "uPassthroughOn");
         envAlpha = GLES30.glGetUniformLocation(envProg, "uPassthroughAlpha");
         envTheme = GLES30.glGetUniformLocation(envProg, "uTheme");
@@ -94,20 +105,24 @@ public final class VrHomeRenderer {
 
     public void renderStereo(
             int screenW, int screenH,
-            int cameraTexId,
+            int cameraOesTexId,
+            int cameraRgbaTexId,
+            float[] camTexMatrix,
+            boolean useRgbaFallback,
+            boolean cameraReady,
             VrConfig config,
-            HeadPose head,
+            TrackingSnapshot snap,
             VrHomeScene scene) {
         int halfW = Math.max(1, screenW / 2);
         ensureFbos(halfW, screenH);
 
+        HeadPose head = snap.head;
         float aspect = (float) halfW / Math.max(1, screenH);
         float fovY = Math.max(55f, Math.min(105f, config.fovDegrees * 0.85f));
-        Matrix.perspectiveM(proj, 0, fovY, aspect, 0.08f, 120f);
+        Matrix.perspectiveM(proj, 0, fovY, aspect, 0.06f, 120f);
         Matrix.invertM(invProj, 0, proj, 0);
 
-        quatToRotMat4(head.qx, head.qy, head.qz, head.qw, rotMat4);
-        // Extract upper-left 3x3 column-major camera-to-world rotation
+        quatToMat4(head.qx, head.qy, head.qz, head.qw, rotMat4);
         rotMat3[0] = rotMat4[0]; rotMat3[1] = rotMat4[1]; rotMat3[2] = rotMat4[2];
         rotMat3[3] = rotMat4[4]; rotMat3[4] = rotMat4[5]; rotMat3[5] = rotMat4[6];
         rotMat3[6] = rotMat4[8]; rotMat3[7] = rotMat4[9]; rotMat3[8] = rotMat4[10];
@@ -119,7 +134,7 @@ public final class VrHomeRenderer {
         float timeSec = (System.nanoTime() - startTimeNs) * 1e-9f;
         float halfIpd = config.ipdMeters * 0.5f;
 
-        // Upload any dirty panel textures once before rendering both eyes
+        // Upload dirty panel textures once before both eyes
         for (int i = 0; i < scene.panels.size(); i++) {
             SpatialPanel p = scene.panels.get(i);
             if (p.visible) p.ensureGlTexture();
@@ -143,13 +158,22 @@ public final class VrHomeRenderer {
             GLES30.glClearColor(0f, 0f, 0f, 1f);
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT | GLES30.GL_DEPTH_BUFFER_BIT);
 
-            // 1a. Sky dome / MR passthrough
+            // 1a. Sky dome / MR passthrough (OES SurfaceTexture or RGBA CPU fallback)
             GLES30.glDisable(GLES30.GL_DEPTH_TEST);
             GLES30.glDisable(GLES30.GL_BLEND);
             GLES30.glUseProgram(envProg);
+
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId);
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraOesTexId);
             GLES30.glUniform1i(envCamTex, 0);
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraRgbaTexId);
+            GLES30.glUniform1i(envCamRgbaTex, 1);
+
+            GLES30.glUniformMatrix4fv(envCamTexMatrix, 1, false, camTexMatrix, 0);
+            GLES30.glUniform1i(envUseRgbaFallback, useRgbaFallback ? 1 : 0);
+            GLES30.glUniform1i(envCameraReady, cameraReady ? 1 : 0);
             GLES30.glUniformMatrix4fv(envInvProj, 1, false, invProj, 0);
             GLES30.glUniformMatrix3fv(envCamRot, 1, false, rotMat3, 0);
             GLES30.glUniform1i(envPassthrough, config.passthroughEnabled ? 1 : 0);
@@ -157,6 +181,7 @@ public final class VrHomeRenderer {
             GLES30.glUniform1i(envTheme, config.homeTheme);
             GLES30.glUniform1f(envTime, timeSec);
             GLES30.glUniform3f(envCamPos, ex, ey, ez);
+
             GLES30.glBindVertexArray(quad2dVao);
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
 
@@ -184,7 +209,15 @@ public final class VrHomeRenderer {
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4);
             }
 
-            // 1c. Hand laser rays & glowing hit cursors (or subtle center gaze dot)
+            // 1c. Articulated 3D Virtual Hand Models matching real tracked hands!
+            GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT);
+            GLES30.glEnable(GLES30.GL_DEPTH_TEST);
+            GLES30.glEnable(GLES30.GL_BLEND);
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+            handRenderer.renderHand(vp, ex, ey, ez, snap.left, snap.leftDet, false);
+            handRenderer.renderHand(vp, ex, ey, ez, snap.right, snap.rightDet, true);
+
+            // 1d. Hand laser rays & glowing hit cursors (or subtle center gaze dot)
             GLES30.glDisable(GLES30.GL_DEPTH_TEST);
             GLES30.glUseProgram(lineProg);
             GLES30.glUniformMatrix4fv(lineVp, 1, false, vp, 0);
@@ -219,7 +252,6 @@ public final class VrHomeRenderer {
                 GLES30.glDrawArrays(GLES30.GL_POINTS, 1, 1);
             }
 
-            // Center gaze reticle dot when no hands are currently tracked
             if (!anyHand) {
                 lineVerts[0] = ex + forward[0] * 1.4f;
                 lineVerts[1] = ey + forward[1] * 1.4f;
@@ -324,7 +356,6 @@ public final class VrHomeRenderer {
     }
 
     private void setupPanelQuad() {
-        // Centered unit quad in XY plane facing +Z (UV top-left origin for Android Bitmap)
         float[] v = {
                 -0.5f, -0.5f, 0f, 0f, 1f,
                  0.5f, -0.5f, 0f, 1f, 1f,
@@ -361,7 +392,7 @@ public final class VrHomeRenderer {
         GLES30.glBindVertexArray(0);
     }
 
-    private static void quatToRotMat4(float x, float y, float z, float w, float[] m) {
+    private static void quatToMat4(float x, float y, float z, float w, float[] m) {
         float xx = x * x, yy = y * y, zz = z * z;
         float xy = x * y, xz = x * z, yz = y * z;
         float wx = w * x, wy = w * y, wz = w * z;

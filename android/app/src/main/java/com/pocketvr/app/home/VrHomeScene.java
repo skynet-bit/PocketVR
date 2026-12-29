@@ -71,6 +71,9 @@ public final class VrHomeScene {
     private boolean leftHandTracked = false;
     private boolean rightHandTracked = false;
     private int vioFeatures = 0;
+    private String camStatus = "Starting...";
+    private int camFrames = 0;
+    private int skinPixels = 0;
     private long lastClockRefreshMs = 0L;
     private final SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
@@ -731,21 +734,22 @@ public final class VrHomeScene {
 
         // Status chips
         paint.setColor(0xFFCBD5E1);
-        paint.setTextSize(20f);
-        c.drawText(String.format(Locale.US, "Battery: %.0f%%   •   %.0f FPS", batteryPct, renderFps), 30f, 214f, paint);
-        c.drawText(String.format(Locale.US, "Hands: L=%s  R=%s",
-                leftHandTracked ? "ON" : "--", rightHandTracked ? "ON" : "--"), 30f, 246f, paint);
-        c.drawText(String.format(Locale.US, "6DoF VIO: %d pts", vioFeatures), 30f, 278f, paint);
+        paint.setTextSize(19f);
+        c.drawText(String.format(Locale.US, "Battery: %.0f%%   •   %.0f FPS", batteryPct, renderFps), 30f, 208f, paint);
+        c.drawText(String.format(Locale.US, "Hands: L=%s  R=%s  (%d px)",
+                leftHandTracked ? "ON" : "--", rightHandTracked ? "ON" : "--", skinPixels), 30f, 238f, paint);
+        c.drawText(String.format(Locale.US, "CAM: %s (%df) • VIO %d",
+                camStatus, camFrames, vioFeatures), 30f, 268f, paint);
 
         // Gesture Guide card
         paint.setColor(0x331E293B);
-        c.drawRoundRect(new RectF(24, 300, 456, 444), 18f, 18f, paint);
+        c.drawRoundRect(new RectF(24, 290, 456, 444), 18f, 18f, paint);
         paint.setColor(0xFFF3F6FC);
         paint.setTextSize(17f);
-        c.drawText("• Pinch Button: Click / Select", 40f, 332f, paint);
-        c.drawText("• Grab Bottom Pill / Header: Move", 40f, 360f, paint);
-        c.drawText("• Grab Corner ↘ or 2-Hand Pinch: Scale", 40f, 388f, paint);
-        c.drawText("• Vol− Recenter  |  Vol+ VR/MR", 40f, 418f, paint);
+        c.drawText("• Pinch Button: Click / Select", 40f, 324f, paint);
+        c.drawText("• Grab Bottom Pill / Header: Move", 40f, 354f, paint);
+        c.drawText("• Grab Corner ↘ or 2-Hand Pinch: Scale", 40f, 384f, paint);
+        c.drawText("• Vol− Recenter  |  Vol+ VR/MR", 40f, 414f, paint);
 
         for (PanelButton b : panelRight.buttons) {
             drawButton(c, b, b.id.equals(panelRight.hoveredButtonId), acc);

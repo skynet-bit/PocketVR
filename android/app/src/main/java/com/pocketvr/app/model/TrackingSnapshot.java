@@ -1,7 +1,7 @@
 package com.pocketvr.app.model;
 
 /**
- * Combined immutable-by-convention snapshot passed between tracking, networking, and rendering threads.
+ * Combined snapshot passed between tracking, networking, and rendering threads.
  */
 public final class TrackingSnapshot {
     public final HeadPose head = new HeadPose();
@@ -11,6 +11,10 @@ public final class TrackingSnapshot {
     public final HandDetection rightDet = new HandDetection();
 
     public boolean cameraActive;
+    public boolean cameraHasFrame;
+    public int cameraFrameCount;
+    public int skinPixelCount;
+    public String cameraStatus = "Starting...";
     public int trackingMode;
     public float cameraFrameMs;
     public int vioFeatureCount;
@@ -29,6 +33,10 @@ public final class TrackingSnapshot {
         leftDet.copyFrom(o.leftDet);
         rightDet.copyFrom(o.rightDet);
         cameraActive = o.cameraActive;
+        cameraHasFrame = o.cameraHasFrame;
+        cameraFrameCount = o.cameraFrameCount;
+        skinPixelCount = o.skinPixelCount;
+        cameraStatus = o.cameraStatus;
         trackingMode = o.trackingMode;
         cameraFrameMs = o.cameraFrameMs;
         vioFeatureCount = o.vioFeatureCount;

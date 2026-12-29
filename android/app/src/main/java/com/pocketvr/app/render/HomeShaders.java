@@ -2,16 +2,16 @@ package com.pocketvr.app.render;
 
 /**
  * GLSL ES 3.0 shaders for the Meta Quest-style VR Home environment:
- * - Sky/horizon sanctuary dome with procedural aurora, stars, mountain silhouettes, & MR passthrough blend
- * - Circular glowing floor sanctuary platform (or subtle MR ground boundary ring)
+ * - Sky/horizon sanctuary dome + MR passthrough with BOTH SurfaceTexture matrix AND RGBA fallback!
  * - 3D alpha-blended frosted-glass SpatialPanels
+ * - 3D articulated lit VirtualHandRenderer (Blinn-Phong + Fresnel rim glow)
  * - 3D hand laser pointer rays & glowing pinch cursors
  * - Post-process stereo barrel distortion blit from per-eye FBO textures
  */
 public final class HomeShaders {
     private HomeShaders() {}
 
-    // 1. Background sky dome / MR camera passthrough shader (fullscreen per eye using view ray direction)
+    // 1. Background sky dome / MR camera passthrough shader
     public static final String ENV_VERTEX =
             "#version 300 es\n" +
             "layout(location = 0) in vec2 aPos;\n" +
@@ -36,6 +36,10 @@ public final class HomeShaders {
             "out vec4 fragColor;\n" +
             "\n" +
             "uniform samplerExternalOES uCameraTex;\n" +
+            "uniform sampler2D uCameraRgbaTex;\n" +
+            "uniform mat4 uCamTexMatrix;\n" +
+            "uniform int uUseRgbaFallback;\n" +
+            "uniform int uCameraReady;\n" +
             "uniform int uPassthroughOn;\n" +
             "uniform float uPassthroughAlpha;\n" +
             "uniform int uTheme;\n" +
@@ -53,19 +57,19 @@ public final class HomeShaders {
             "    float azim = atan(d.x, -d.z);\n" +
             "\n" +
             "    vec3 zenith, horizon, groundCol, accentA, accentB;\n" +
-            "    if (uTheme == 1) { // Midnight\n" +
+            "    if (uTheme == 1) {\n" +
             "        zenith = vec3(0.01, 0.015, 0.05);\n" +
             "        horizon = vec3(0.08, 0.05, 0.22);\n" +
             "        groundCol = vec3(0.02, 0.02, 0.06);\n" +
             "        accentA = vec3(0.55, 0.36, 1.0);\n" +
             "        accentB = vec3(0.15, 0.85, 1.0);\n" +
-            "    } else if (uTheme == 2) { // Solar\n" +
+            "    } else if (uTheme == 2) {\n" +
             "        zenith = vec3(0.06, 0.07, 0.19);\n" +
             "        horizon = vec3(0.52, 0.24, 0.18);\n" +
             "        groundCol = vec3(0.06, 0.05, 0.08);\n" +
             "        accentA = vec3(1.0, 0.62, 0.22);\n" +
             "        accentB = vec3(0.95, 0.35, 0.55);\n" +
-            "    } else { // Horizon (Meta Quest-inspired twilight oasis)\n" +
+            "    } else {\n" +
             "        zenith = vec3(0.03, 0.07, 0.18);\n" +
             "        horizon = vec3(0.10, 0.28, 0.48);\n" +
             "        groundCol = vec3(0.025, 0.045, 0.09);\n" +
@@ -73,22 +77,18 @@ public final class HomeShaders {
             "        accentB = vec3(0.45, 0.36, 1.0);\n" +
             "    }\n" +
             "\n" +
-            "    // Sky dome gradient\n" +
             "    vec3 sky = mix(horizon, zenith, pow(max(elev, 0.0), 0.58));\n" +
-            "    // Soft glowing sun/moon disc straight ahead on horizon\n" +
             "    vec3 sunDir = normalize(vec3(0.18, 0.20, -0.96));\n" +
             "    float sunDot = max(dot(d, sunDir), 0.0);\n" +
             "    sky += mix(accentA, vec3(1.0), 0.6) * pow(sunDot, 42.0) * 0.9;\n" +
             "    sky += accentA * pow(sunDot, 6.0) * 0.20;\n" +
             "\n" +
-            "    // Subtle drifting aurora ribbon\n" +
             "    if (elev > 0.05) {\n" +
             "        float wave = sin(azim * 3.0 + uTime * 0.18) * 0.06 + sin(azim * 7.0 - uTime * 0.11) * 0.025;\n" +
             "        float band = exp(-pow((elev - 0.32 - wave) * 10.0, 2.0));\n" +
             "        sky += mix(accentA, accentB, 0.5 + 0.5 * sin(azim * 2.0 + uTime * 0.12)) * band * 0.24;\n" +
             "    }\n" +
             "\n" +
-            "    // Crisp twinkling stars above horizon\n" +
             "    if (elev > 0.12) {\n" +
             "        vec2 sg = vec2(azim * 18.0, elev * 28.0);\n" +
             "        float star = hash21(floor(sg));\n" +
@@ -100,7 +100,6 @@ public final class HomeShaders {
             "        }\n" +
             "    }\n" +
             "\n" +
-            "    // Distant stylized mountain silhouette ring around horizon\n" +
             "    float mH = 0.03 + 0.055 * abs(sin(azim * 3.0 + 0.7)) + 0.035 * abs(sin(azim * 7.0 - 1.2)) + 0.015 * sin(azim * 15.0);\n" +
             "    if (elev < mH && elev > -0.02) {\n" +
             "        float rim = smoothstep(0.012, 0.0, abs(elev - mH));\n" +
@@ -108,7 +107,6 @@ public final class HomeShaders {
             "        sky = mCol + accentA * rim * 0.20;\n" +
             "    }\n" +
             "\n" +
-            "    // Floor plane intersection (y = 0) with Quest-style circular platform & radial grid\n" +
             "    if (d.y < -0.005) {\n" +
             "        float t = -uCamPos.y / d.y;\n" +
             "        if (t > 0.0 && t < 80.0) {\n" +
@@ -132,17 +130,24 @@ public final class HomeShaders {
             "void main() {\n" +
             "    vec3 virt = sampleVirtualHome(normalize(vRayDir));\n" +
             "    vec3 col = virt;\n" +
-            "    if (uPassthroughOn == 1) {\n" +
-            "        vec2 camUv = vec2(vUv.x, 1.0 - vUv.y);\n" +
-            "        vec3 cam = texture(uCameraTex, camUv).rgb;\n" +
-            "        // Blend real room behind UI; add subtle spatial ground ring for MR anchoring\n" +
-            "        col = mix(virt * 0.35, cam, uPassthroughAlpha);\n" +
+            "    if (uPassthroughOn == 1 && uCameraReady == 1) {\n" +
+            "        vec3 cam;\n" +
+            "        if (uUseRgbaFallback == 1) {\n" +
+            "            // Guaranteed upright RGBA 160x120 buffer from Camera2 YUV planes\n" +
+            "            vec2 uv = vec2(vUv.x, 1.0 - vUv.y);\n" +
+            "            cam = texture(uCameraRgbaTex, uv).rgb;\n" +
+            "        } else {\n" +
+            "            // Hardware zero-copy SurfaceTexture transformed by Android texture matrix\n" +
+            "            vec2 uv = (uCamTexMatrix * vec4(vUv, 0.0, 1.0)).xy;\n" +
+            "            cam = texture(uCameraTex, clamp(uv, 0.001, 0.999)).rgb;\n" +
+            "        }\n" +
+            "        col = mix(virt * 0.20, cam, uPassthroughAlpha);\n" +
             "        if (vRayDir.y < -0.02) {\n" +
             "            float t = -uCamPos.y / vRayDir.y;\n" +
             "            if (t > 0.0 && t < 12.0) {\n" +
             "                float r = length(uCamPos.xz + vRayDir.xz * t);\n" +
             "                float ring = smoothstep(0.05, 0.01, abs(r - 1.8));\n" +
-            "                col += vec3(0.0, 0.88, 1.0) * ring * 0.55;\n" +
+            "                col += vec3(0.0, 0.88, 1.0) * ring * 0.50;\n" +
             "            }\n" +
             "        }\n" +
             "    }\n" +
@@ -173,7 +178,46 @@ public final class HomeShaders {
             "    fragColor = c;\n" +
             "}\n";
 
-    // 3. Solid colored 3D laser ray & reticle shader
+    // 3. 3D Lit Articulated Virtual Hand shader (Blinn-Phong + Fresnel Rim Glow)
+    public static final String HAND_VERTEX =
+            "#version 300 es\n" +
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec3 aNormal;\n" +
+            "uniform mat4 uMvp;\n" +
+            "uniform mat4 uModel;\n" +
+            "out vec3 vWorldPos;\n" +
+            "out vec3 vWorldNormal;\n" +
+            "void main() {\n" +
+            "    vec4 wp = uModel * vec4(aPos, 1.0);\n" +
+            "    vWorldPos = wp.xyz;\n" +
+            "    vWorldNormal = normalize(mat3(uModel) * aNormal);\n" +
+            "    gl_Position = uMvp * vec4(aPos, 1.0);\n" +
+            "}\n";
+
+    public static final String HAND_FRAGMENT =
+            "#version 300 es\n" +
+            "precision mediump float;\n" +
+            "in vec3 vWorldPos;\n" +
+            "in vec3 vWorldNormal;\n" +
+            "uniform vec3 uBaseColor;\n" +
+            "uniform vec3 uRimColor;\n" +
+            "uniform vec3 uEyePos;\n" +
+            "uniform float uAlpha;\n" +
+            "out vec4 fragColor;\n" +
+            "void main() {\n" +
+            "    vec3 N = normalize(vWorldNormal);\n" +
+            "    vec3 V = normalize(uEyePos - vWorldPos);\n" +
+            "    vec3 L = normalize(vec3(0.4, 0.85, 0.55));\n" +
+            "    vec3 H = normalize(L + V);\n" +
+            "    float diff = max(dot(N, L), 0.0);\n" +
+            "    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.45;\n" +
+            "    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3);\n" +
+            "    vec3 col = uBaseColor * (0.42 + 0.58 * diff) + vec3(spec) + uRimColor * fresnel * 0.95;\n" +
+            "    float alpha = clamp(uAlpha * (0.55 + 0.45 * fresnel), 0.0, 1.0);\n" +
+            "    fragColor = vec4(col, alpha);\n" +
+            "}\n";
+
+    // 4. Solid colored 3D laser ray & reticle shader
     public static final String LINE_VERTEX =
             "#version 300 es\n" +
             "layout(location = 0) in vec3 aPos;\n" +
@@ -193,7 +237,7 @@ public final class HomeShaders {
             "    fragColor = uColor;\n" +
             "}\n";
 
-    // 4. Screen post-process barrel distortion shader (blits left/right eye FBOs to screen)
+    // 5. Screen post-process barrel distortion shader
     public static final String BLIT_VERTEX =
             "#version 300 es\n" +
             "layout(location = 0) in vec2 aPos;\n" +

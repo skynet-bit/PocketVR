@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
+import android.opengl.Matrix;
 import android.util.Log;
 import android.view.Surface;
 
@@ -11,6 +12,7 @@ import com.pocketvr.app.home.VrHomeScene;
 import com.pocketvr.app.model.HeadPose;
 import com.pocketvr.app.model.TrackingSnapshot;
 import com.pocketvr.app.model.VrConfig;
+import com.pocketvr.app.tracking.RearCameraPipeline;
 import com.pocketvr.app.tracking.TrackingEngine;
 
 import java.nio.ByteBuffer;
@@ -22,16 +24,16 @@ import javax.microedition.khronos.opengles.GL10;
 
 /**
  * OpenGL ES 3.0 side-by-side stereo renderer hosting two seamless modes:
- * 1. Meta Quest-style 3D VR/MR Home (before PCVR connection or when user returns Home)
- *    with floating frosted-glass panels that can be clicked, moved, and scaled with hands.
+ * 1. Meta Quest-style 3D VR/MR Home (with guaranteed MR passthrough via SurfaceTexture matrix
+ *    AND automatic RGBA fallback texture, floating movable/scalable panels, and articulated 3D hands).
  * 2. Zero-copy PCVR H.264/HEVC video stream with Brown-Conrady barrel distortion,
- *    chromatic aberration correction, Asynchronous Timewarp (ATW), and optional MR passthrough.
+ *    chromatic aberration correction, Asynchronous Timewarp (ATW), and MR passthrough.
  */
 public final class StereoVrRenderer implements GLSurfaceView.Renderer {
     private static final String TAG = "StereoVrRenderer";
 
     public interface SurfaceReadyListener {
-        void onSurfacesReady(Surface videoSurface, Surface cameraPassthroughSurface);
+        void onSurfacesReady(Surface videoSurface, Surface cameraPassthroughSurface, SurfaceTexture cameraSurfaceTex);
     }
 
     private final VrConfig config;
@@ -44,10 +46,17 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
     private int vao;
     private int videoTexId;
     private int cameraTexId;
+    private int cameraRgbaTexId;
     private SurfaceTexture videoSurfaceTex;
     private SurfaceTexture cameraSurfaceTex;
     private Surface videoSurface;
     private Surface cameraSurface;
+
+    private final float[] camTexMatrix = new float[16];
+    private final ByteBuffer rgbaUploadBuf = ByteBuffer.allocateDirect(
+            RearCameraPipeline.OUT_W * RearCameraPipeline.OUT_H * 4);
+    private volatile boolean oesFrameReceived = false;
+    private volatile boolean rgbaFrameReceived = false;
 
     private volatile boolean videoFrameAvailable = false;
     private volatile boolean cameraFrameAvailable = false;
@@ -85,6 +94,7 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         this.homeScene = homeScene;
         this.homeRenderer = new VrHomeRenderer();
         this.surfaceListener = listener;
+        Matrix.setIdentityM(camTexMatrix, 0);
     }
 
     public void setForceHomeOverlay(boolean showHome) {
@@ -114,6 +124,10 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
 
         videoTexId = createExternalTexture();
         cameraTexId = createExternalTexture();
+        cameraRgbaTexId = createRgbaCameraTexture();
+
+        oesFrameReceived = false;
+        rgbaFrameReceived = false;
 
         videoSurfaceTex = new SurfaceTexture(videoTexId);
         videoSurfaceTex.setOnFrameAvailableListener(st -> videoFrameAvailable = true);
@@ -125,7 +139,7 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         cameraSurface = new Surface(cameraSurfaceTex);
 
         if (surfaceListener != null) {
-            surfaceListener.onSurfacesReady(videoSurface, cameraSurface);
+            surfaceListener.onSurfacesReady(videoSurface, cameraSurface, cameraSurfaceTex);
         }
     }
 
@@ -139,11 +153,32 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
     public void onDrawFrame(GL10 gl) {
         if (videoFrameAvailable) {
             videoFrameAvailable = false;
-            try { videoSurfaceTex.updateTexImage(); } catch (Throwable ignored) {}
+            try {
+                videoSurfaceTex.updateTexImage();
+            } catch (Throwable ignored) {}
         }
+
         if (cameraFrameAvailable) {
             cameraFrameAvailable = false;
-            try { cameraSurfaceTex.updateTexImage(); } catch (Throwable ignored) {}
+            try {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId);
+                cameraSurfaceTex.updateTexImage();
+                cameraSurfaceTex.getTransformMatrix(camTexMatrix);
+                oesFrameReceived = true;
+            } catch (Throwable ignored) {}
+        }
+
+        // Always keep RGBA 160x120 fallback texture updated for devices whose HAL blocks dual surfaces
+        if (tracking.copyRgbaCameraFrameIfDirty(rgbaUploadBuf)) {
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraRgbaTexId);
+            GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                    RearCameraPipeline.OUT_W, RearCameraPipeline.OUT_H,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, rgbaUploadBuf);
+            rgbaFrameReceived = true;
         }
 
         tracking.getSnapshot(snap);
@@ -153,14 +188,19 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         snap.head.qz = curQuat[2];
         snap.head.qw = curQuat[3];
 
+        boolean useRgbaFallback = !oesFrameReceived || !tracking.isUsingPreviewSurface();
+        boolean cameraReady = oesFrameReceived || rgbaFrameReceived;
         boolean videoActive = hasReceivedVideo && (System.currentTimeMillis() - lastVideoFrameMs) < 1500L;
 
         if ((forceHomeOverlay || !videoActive) && homeScene != null) {
-            // Update hand rays, button hovers/clicks, panel moving, and scaling on GL thread
             homeScene.update(snap, renderFps);
-            homeRenderer.renderStereo(width, height, cameraTexId, config, snap.head, homeScene);
+            homeRenderer.renderStereo(
+                    width, height,
+                    cameraTexId, cameraRgbaTexId,
+                    camTexMatrix, useRgbaFallback, cameraReady,
+                    config, snap, homeScene);
         } else {
-            renderVideoStream(videoActive);
+            renderVideoStream(videoActive, useRgbaFallback, cameraReady);
         }
 
         fpsCounter++;
@@ -172,7 +212,7 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void renderVideoStream(boolean videoActive) {
+    private void renderVideoStream(boolean videoActive, boolean useRgbaFallback, boolean cameraReady) {
         snap.head.toEulerDegrees(euler);
 
         float twX = 0f, twY = 0f;
@@ -203,7 +243,7 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
 
         GLES30.glUniform1i(uHasVideo, videoActive ? 1 : 0);
         GLES30.glUniform1i(uDistortionOn, config.distortionEnabled ? 1 : 0);
-        GLES30.glUniform1i(uPassthroughOn, config.passthroughEnabled ? 1 : 0);
+        GLES30.glUniform1i(uPassthroughOn, (config.passthroughEnabled && cameraReady && !useRgbaFallback) ? 1 : 0);
         GLES30.glUniform1f(uPassthroughAlpha, config.passthroughOpacity);
         GLES30.glUniform1f(uK1, config.distortionK1);
         GLES30.glUniform1f(uK2, config.distortionK2);
@@ -303,6 +343,21 @@ public final class StereoVrRenderer implements GLSurfaceView.Renderer {
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        return ids[0];
+    }
+
+    private static int createRgbaCameraTexture() {
+        int[] ids = new int[1];
+        GLES30.glGenTextures(1, ids, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0]);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA,
+                RearCameraPipeline.OUT_W, RearCameraPipeline.OUT_H, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
         return ids[0];
     }
 

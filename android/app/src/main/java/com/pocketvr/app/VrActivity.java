@@ -113,6 +113,9 @@ public final class VrActivity extends Activity {
             public void onSwitchRealityMode(boolean mixedReality) {
                 config.passthroughEnabled = mixedReality;
                 config.save(VrActivity.this);
+                if (mixedReality) {
+                    tracking.ensureCameraRunningForMr();
+                }
                 runOnUiThread(() -> btnCam.setText(mixedReality ? "MR: ON" : "VR Mode"));
             }
 
@@ -176,8 +179,8 @@ public final class VrActivity extends Activity {
             }
         });
 
-        renderer = new StereoVrRenderer(config, tracking, homeScene, (videoSurface, camSurface) ->
-                runOnUiThread(() -> onGlSurfacesReady(videoSurface, camSurface)));
+        renderer = new StereoVrRenderer(config, tracking, homeScene, (videoSurface, camSurface, camSurfaceTex) ->
+                runOnUiThread(() -> onGlSurfacesReady(videoSurface, camSurface, camSurfaceTex)));
 
         glSurfaceView.setEGLContextClientVersion(3);
         glSurfaceView.setRenderer(renderer);
@@ -262,6 +265,9 @@ public final class VrActivity extends Activity {
     private void toggleRealityMode() {
         config.passthroughEnabled = !config.passthroughEnabled;
         config.save(this);
+        if (config.passthroughEnabled) {
+            tracking.ensureCameraRunningForMr();
+        }
         btnCam.setText(config.passthroughEnabled ? "MR: ON" : "VR Mode");
         glSurfaceView.queueEvent(() -> {
             homeScene.rebuildButtons();
@@ -318,7 +324,7 @@ public final class VrActivity extends Activity {
         glSurfaceView.queueEvent(() -> homeScene.setConnectionStatus(connState, false, -1L));
     }
 
-    private void onGlSurfacesReady(Surface videoSurface, Surface camSurface) {
+    private void onGlSurfacesReady(Surface videoSurface, Surface camSurface, android.graphics.SurfaceTexture camSurfaceTex) {
         if (videoDecoder != null) videoDecoder.release();
         videoDecoder = new LowLatencyVideoDecoder(
                 config.mimeType(), config.streamWidth, config.streamHeight, videoSurface);
@@ -334,8 +340,9 @@ public final class VrActivity extends Activity {
                 });
         videoReceiver.start();
 
-        // Bind rear camera to MR passthrough texture
-        tracking.stop();
+        // Bind rear camera to MR passthrough Surface + SurfaceTexture cleanly (single open!)
+        glSurfacesReady = true;
+        tracking.setPreviewSurfaceTexture(camSurfaceTex);
         tracking.setPreviewSurface(camSurface);
         tracking.start();
     }
@@ -358,12 +365,17 @@ public final class VrActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    private volatile boolean glSurfacesReady = false;
+
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemUi();
         glSurfaceView.onResume();
-        tracking.start();
+        tracking.startImuOnly();
+        if (glSurfacesReady) {
+            tracking.start();
+        }
         discovery.start();
         if (isConnected) {
             trackingSender.start();
@@ -374,6 +386,7 @@ public final class VrActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        glSurfacesReady = false;
         uiHandler.removeCallbacks(hudTick);
         discovery.stop();
         trackingSender.stop();

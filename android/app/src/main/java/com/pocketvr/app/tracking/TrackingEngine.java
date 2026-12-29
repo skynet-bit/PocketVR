@@ -3,15 +3,18 @@ package com.pocketvr.app.tracking;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.SurfaceTexture;
 import android.os.BatteryManager;
 import android.view.Surface;
 
 import com.pocketvr.app.model.TrackingSnapshot;
 import com.pocketvr.app.model.VrConfig;
 
+import java.nio.ByteBuffer;
+
 /**
  * Orchestrates IMU head orientation, rear-camera optical-flow 6DoF head position,
- * and rear-camera hand tracking into a unified 90Hz-ready TrackingSnapshot.
+ * rear-camera hand tracking, and MR passthrough camera state into a unified TrackingSnapshot.
  */
 public final class TrackingEngine implements TrackingBackend {
     private final Context context;
@@ -44,10 +47,37 @@ public final class TrackingEngine implements TrackingBackend {
         cameraPipeline.setPreviewSurface(surface);
     }
 
+    public void setPreviewSurfaceTexture(SurfaceTexture st) {
+        cameraPipeline.setPreviewSurfaceTexture(st);
+    }
+
+    public boolean copyRgbaCameraFrameIfDirty(ByteBuffer dst) {
+        return cameraPipeline.copyRgbaIfDirty(dst);
+    }
+
+    public boolean isUsingPreviewSurface() {
+        return cameraPipeline.isUsingPreviewSurface();
+    }
+
+    public boolean hasCameraFrame() {
+        return cameraPipeline.hasFrame();
+    }
+
+    public void startImuOnly() {
+        imuTracker.start();
+    }
+
     @Override
     public void start() {
         imuTracker.start();
-        if (config.trackingMode != VrConfig.MODE_IMU_ONLY) {
+        // Always open rear camera if tracking uses it OR if Mixed Reality passthrough is enabled!
+        if (config.trackingMode != VrConfig.MODE_IMU_ONLY || config.passthroughEnabled) {
+            cameraPipeline.start();
+        }
+    }
+
+    public void ensureCameraRunningForMr() {
+        if (!cameraPipeline.isRunning()) {
             cameraPipeline.start();
         }
     }
@@ -71,7 +101,6 @@ public final class TrackingEngine implements TrackingBackend {
 
     @Override
     public void getSnapshot(TrackingSnapshot out) {
-        // Always refresh head orientation at maximum IMU freshness
         imuTracker.getOrientation(tmpQuat, tmpAngVel);
         long nowBattery = System.currentTimeMillis();
         if (nowBattery - lastBatteryReadMs > 10_000L) {
@@ -89,6 +118,10 @@ public final class TrackingEngine implements TrackingBackend {
             state.head.wz = tmpAngVel[2];
             state.head.timestampNs = System.nanoTime();
             state.cameraActive = cameraPipeline.isRunning();
+            state.cameraHasFrame = cameraPipeline.hasFrame();
+            state.cameraFrameCount = cameraPipeline.getFrameCount();
+            state.cameraStatus = cameraPipeline.getStatusText();
+            state.skinPixelCount = handTracker.lastSkinPixelCount;
             state.trackingMode = config.trackingMode;
             state.recenterPulse = pendingRecenter;
             pendingRecenter = false;
@@ -109,7 +142,7 @@ public final class TrackingEngine implements TrackingBackend {
             state.head.wy = tmpAngVel[1];
             state.head.wz = tmpAngVel[2];
 
-            // 1. Track Left & Right hands first so hand skin mask excludes moving hands from VIO!
+            // 1. Track Left & Right hands first so hand skin mask excludes moving hands from VIO
             if (config.trackingMode != VrConfig.MODE_IMU_ONLY) {
                 handTracker.processFrame(
                         y, cb, cr,

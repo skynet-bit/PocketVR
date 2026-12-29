@@ -5,15 +5,16 @@ import com.pocketvr.app.model.HandDetection;
 import com.pocketvr.app.model.HeadPose;
 
 /**
- * On-device rear-camera hand tracker converting YUV_420_888 frames directly into Left/Right
- * OpenVR controller states (6DoF pose, trigger, grip, buttons, thumbstick, finger curls).
+ * Upgraded offline rear-camera hand tracker converting upright 160x120 Y/Cb/Cr frames into
+ * Left/Right OpenVR controller states AND anatomical 5-finger curl poses for the 3D Virtual Hand.
  *
- * Works 100% offline with zero external ML model downloads:
- * 1. Downsampled 160x120 YCbCr skin-tone segmentation with configurable sensitivity
- * 2. Fast 4-connected BFS component labeling (preallocated arrays, zero GC)
- * 3. Temporal Left/Right hand persistence + smoothing filter
- * 4. Monocular depth estimation from hand area + HFOV/VFOV ray projection into HMD/world space
- * 5. Covariance principal-axis wrist angle + radial fingertip peak & solidity gesture classifier
+ * Key real-device improvements:
+ * 1. Inclusive multi-illuminant YCbCr + RGB skin detection (works across diverse skin tones
+ *    and indoor warm/cool/dim lighting while rejecting neutral walls and shadows).
+ * 2. Subtle temporal motion assist so moving hands stand out even against warm backgrounds.
+ * 3. Fast 3x3 morphological hole-fill/bridge pass so thin fingers stay connected to the palm.
+ * 4. Lower area threshold + 8-frame temporal coasting to eliminate hand flicker.
+ * 5. Anatomical fingertip sorting & per-finger curl estimation (Thumb..Pinky) + handScale.
  */
 public final class HandControllerTracker {
     public static final int W = VisualOdometryTracker.GRID_W;
@@ -26,9 +27,15 @@ public final class HandControllerTracker {
     private static final float TAN_HALF_V = (float) Math.tan(CAM_VFOV_RAD * 0.5);
 
     public final byte[] skinMask = new byte[N];
+    private final byte[] rawMask = new byte[N];
+    private final byte[] prevLuma = new byte[N];
+    private boolean hasPrevLuma = false;
+
     private final int[] visited = new int[N];
     private final int[] queue = new int[N];
     private int visitStamp = 1;
+
+    public volatile int lastSkinPixelCount = 0;
 
     // Temporal smoothing state per hand (0 = left, 1 = right)
     private final boolean[] prevTracked = new boolean[2];
@@ -39,27 +46,29 @@ public final class HandControllerTracker {
     private final float[] smoothAngle = new float[2];
     private final float[] smoothTrig = new float[2];
     private final float[] smoothGrip = new float[2];
+    private final float[] smoothScale = new float[]{1f, 1f};
+    private final float[][] smoothCurls = new float[2][5];
     private final int[] holdFrames = new int[2];
     private final float[] anchorX = new float[2];
     private final float[] anchorY = new float[2];
     private final float[] tmpVec = new float[3];
     private final float[] tmpQuat = new float[4];
+    private final float[] worldQ = new float[4];
 
     private static final class Blob {
         int area;
         int minX, minY, maxX, maxY;
         double sumX, sumY, sumXX, sumYY, sumXY;
-        int edgeCount;
         int tipCount;
         final float[] tipX = new float[5];
         final float[] tipY = new float[5];
+        final float[] tipAng = new float[5];
         float cx, cy, angleRad, compactness;
 
         void reset() {
             area = 0;
             minX = W; minY = H; maxX = 0; maxY = 0;
             sumX = sumY = sumXX = sumYY = sumXY = 0.0;
-            edgeCount = 0;
             tipCount = 0;
         }
     }
@@ -68,9 +77,9 @@ public final class HandControllerTracker {
     private final Blob blobB = new Blob();
     private final Blob blobTmp = new Blob();
 
-    private final float[] sectorMaxDist = new float[16];
-    private final int[] sectorMaxX = new int[16];
-    private final int[] sectorMaxY = new int[16];
+    private final float[] sectorMaxDist = new float[20];
+    private final int[] sectorMaxX = new int[20];
+    private final int[] sectorMaxY = new int[20];
 
     public void processFrame(
             byte[] y160x120,
@@ -85,22 +94,69 @@ public final class HandControllerTracker {
             HandDetection outLeftDet,
             HandDetection outRightDet) {
 
-        // Adaptive YCbCr skin-tone segmentation
-        float crMin = 132f - (skinMultiplier - 1f) * 18f;
-        float crMax = 178f + (skinMultiplier - 1f) * 20f;
-        float cbMin = 74f - (skinMultiplier - 1f) * 18f;
-        float cbMax = 130f + (skinMultiplier - 1f) * 18f;
-        int yMin = Math.max(24, (int) (45f / Math.max(0.4f, skinMultiplier)));
+        float mult = Math.max(0.5f, Math.min(2.0f, skinMultiplier));
 
+        // Broad, inclusive YCbCr bounds calibrated for diverse skin tones & indoor lighting
+        float crMin = 124f - (mult - 1f) * 18f;
+        float crMax = 186f + (mult - 1f) * 18f;
+        float cbMin = 68f - (mult - 1f) * 16f;
+        float cbMax = 136f + (mult - 1f) * 16f;
+        int yMin = Math.max(20, (int) (34f / mult));
+
+        // Slightly tighter secondary core for dim/moving boost
+        float crCoreMin = crMin + 5f;
+        float cbCoreMax = cbMax - 5f;
+
+        int rawCount = 0;
         for (int i = 0; i < N; i++) {
             int y = y160x120[i] & 0xFF;
             int cb = cb160x120[i] & 0xFF;
             int cr = cr160x120[i] & 0xFF;
-            boolean skin = (y >= yMin && y <= 245 && cb >= cbMin && cb <= cbMax && cr >= crMin && cr <= crMax);
-            skinMask[i] = skin ? (byte) 1 : (byte) 0;
+
+            boolean yOk = (y >= yMin && y <= 248);
+            boolean skin = false;
+
+            if (yOk && cb >= cbMin && cb <= cbMax && cr >= crMin && cr <= crMax) {
+                // Convert chrominance to approximate RGB differences to reject neutral beige/grey walls
+                int u = cb - 128;
+                int v = cr - 128;
+                int r = y + ((359 * v) >> 8);
+                int g = y - ((88 * u + 183 * v) >> 8);
+                int b = y + ((454 * u) >> 8);
+                if (r > g + 6 && r > b + 12 && r > 45) {
+                    skin = true;
+                } else if (hasPrevLuma && Math.abs(y - (prevLuma[i] & 0xFF)) > 14
+                        && cr >= crCoreMin && cb <= cbCoreMax) {
+                    // Motion-assisted rescue in dim/warm lighting
+                    skin = true;
+                }
+            }
+            rawMask[i] = skin ? (byte) 1 : (byte) 0;
+            if (skin) rawCount++;
         }
 
-        // Find two largest skin-colored blobs
+        System.arraycopy(y160x120, 0, prevLuma, 0, N);
+        hasPrevLuma = true;
+
+        // Fast 3x3 morphological majority bridge to remove isolated noise AND reconnect thin fingers
+        int skinCount = 0;
+        for (int py = 1; py < H - 1; py++) {
+            int row = py * W;
+            for (int px = 1; px < W - 1; px++) {
+                int idx = row + px;
+                int sum = (rawMask[idx] & 1)
+                        + (rawMask[idx - 1] & 1) + (rawMask[idx + 1] & 1)
+                        + (rawMask[idx - W] & 1) + (rawMask[idx + W] & 1)
+                        + (rawMask[idx - W - 1] & 1) + (rawMask[idx - W + 1] & 1)
+                        + (rawMask[idx + W - 1] & 1) + (rawMask[idx + W + 1] & 1);
+                boolean keep = sum >= 4 || (rawMask[idx] != 0 && sum >= 3);
+                skinMask[idx] = keep ? (byte) 1 : (byte) 0;
+                if (keep) skinCount++;
+            }
+        }
+        lastSkinPixelCount = skinCount;
+
+        // Find two largest skin-colored hand blobs
         visitStamp++;
         if (visitStamp > 1_000_000) {
             for (int i = 0; i < N; i++) visited[i] = 0;
@@ -109,7 +165,8 @@ public final class HandControllerTracker {
 
         blobA.reset();
         blobB.reset();
-        final int minBlobArea = (int) (130f / Math.max(0.6f, sensitivity));
+        // Lowered threshold so hands held farther out at arm's length track reliably
+        final int minBlobArea = (int) (75f / Math.max(0.6f, sensitivity));
 
         for (int y = 2; y < H - 2; y += 2) {
             int row = y * W;
@@ -117,11 +174,11 @@ public final class HandControllerTracker {
                 int idx = row + x;
                 if (skinMask[idx] == 0 || visited[idx] == visitStamp) continue;
 
-                // Quick neighbor support check to reject single-pixel noise
-                if (skinMask[idx + 1] == 0 && skinMask[idx - 1] == 0) continue;
-
                 extractBlob(idx, blobTmp);
                 if (blobTmp.area < minBlobArea) continue;
+
+                // Ignore giant whole-wall false positives (> 45% of entire frame)
+                if (blobTmp.area > N * 0.45f) continue;
 
                 if (blobTmp.area > blobA.area) {
                     copyBlob(blobA, blobB);
@@ -195,28 +252,22 @@ public final class HandControllerTracker {
             out.sumYY += (double) y * y;
             out.sumXY += (double) x * y;
 
-            boolean isEdge = false;
             if (x > 0) {
                 int n = idx - 1;
-                if (skinMask[n] == 0) isEdge = true;
-                else if (visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
+                if (skinMask[n] != 0 && visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
             }
             if (x < W - 1) {
                 int n = idx + 1;
-                if (skinMask[n] == 0) isEdge = true;
-                else if (visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
+                if (skinMask[n] != 0 && visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
             }
             if (y > 0) {
                 int n = idx - W;
-                if (skinMask[n] == 0) isEdge = true;
-                else if (visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
+                if (skinMask[n] != 0 && visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
             }
             if (y < H - 1) {
                 int n = idx + W;
-                if (skinMask[n] == 0) isEdge = true;
-                else if (visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
+                if (skinMask[n] != 0 && visited[n] != visitStamp) { visited[n] = visitStamp; queue[tail++] = n; }
             }
-            if (isEdge) out.edgeCount++;
         }
 
         if (out.area <= 0) return;
@@ -226,32 +277,34 @@ public final class HandControllerTracker {
         out.cx = (float) (mx / W);
         out.cy = (float) (my / H);
 
-        // Principal wrist/hand axis from 2nd central moments
+        // Principal axis from 2nd central moments (used for wrist roll/tilt)
         double mu20 = out.sumXX / out.area - mx * mx;
         double mu02 = out.sumYY / out.area - my * my;
         double mu11 = out.sumXY / out.area - mx * my;
         out.angleRad = (float) (0.5 * Math.atan2(2.0 * mu11, mu20 - mu02));
 
-        // Bounding-box fill compactness proxy (high for fist, lower for splayed open hand)
         float bw = Math.max(1f, out.maxX - out.minX + 1f);
         float bh = Math.max(1f, out.maxY - out.minY + 1f);
         out.compactness = Math.min(1f, out.area / (bw * bh));
 
-        // Find up to 5 radial fingertip peaks in upper 16 polar sectors around centroid
-        for (int s = 0; s < 16; s++) {
+        // 20 polar sectors around centroid to catch up to 5 radial fingertip peaks cleanly
+        for (int s = 0; s < 20; s++) {
             sectorMaxDist[s] = 0f;
             sectorMaxX[s] = (int) mx;
             sectorMaxY[s] = (int) my;
         }
-        int step = Math.max(1, tail / 260);
+        int step = Math.max(1, tail / 320);
         for (int i = 0; i < tail; i += step) {
             int idx = queue[i];
             float dx = (idx % W) - (float) mx;
             float dy = (idx / W) - (float) my;
+            // Focus peaks primarily on upper/side finger arc (exclude bottom wrist edge)
+            if (dy > bh * 0.30f) continue;
             float d2 = dx * dx + dy * dy;
-            if (d2 < 36f) continue;
-            float ang = (float) Math.atan2(dy, dx); // -pi..pi
-            int sec = (int) (((ang + Math.PI) / (2.0 * Math.PI)) * 16.0) & 15;
+            if (d2 < 25f) continue;
+            float ang = (float) Math.atan2(dy, dx);
+            int sec = (int) (((ang + Math.PI) / (2.0 * Math.PI)) * 20.0) % 20;
+            if (sec < 0) sec += 20;
             if (d2 > sectorMaxDist[sec]) {
                 sectorMaxDist[sec] = d2;
                 sectorMaxX[sec] = idx % W;
@@ -259,27 +312,28 @@ public final class HandControllerTracker {
             }
         }
 
-        // Peak-pick local maxima significantly beyond mean radius
         float meanR = 0f;
         int nonzero = 0;
-        for (int s = 0; s < 16; s++) {
+        for (int s = 0; s < 20; s++) {
             if (sectorMaxDist[s] > 0f) {
                 meanR += (float) Math.sqrt(sectorMaxDist[s]);
                 nonzero++;
             }
         }
-        meanR = nonzero > 0 ? (meanR / nonzero) : 10f;
-        float threshR = meanR * 1.12f;
+        meanR = nonzero > 0 ? (meanR / nonzero) : 8f;
+        float threshR = meanR * 1.09f;
 
         out.tipCount = 0;
-        for (int s = 0; s < 16 && out.tipCount < 5; s++) {
+        for (int s = 0; s < 20 && out.tipCount < 5; s++) {
             float d = (float) Math.sqrt(sectorMaxDist[s]);
             if (d < threshR) continue;
-            float prev = (float) Math.sqrt(sectorMaxDist[(s + 15) & 15]);
-            float next = (float) Math.sqrt(sectorMaxDist[(s + 1) & 15]);
+            float prev = (float) Math.sqrt(sectorMaxDist[(s + 19) % 20]);
+            float next = (float) Math.sqrt(sectorMaxDist[(s + 1) % 20]);
             if (d >= prev && d >= next) {
                 out.tipX[out.tipCount] = (float) sectorMaxX[s] / W;
                 out.tipY[out.tipCount] = (float) sectorMaxY[s] / H;
+                out.tipAng[out.tipCount] = (float) Math.atan2(
+                        sectorMaxY[s] - my, sectorMaxX[s] - mx);
                 out.tipCount++;
             }
         }
@@ -301,66 +355,95 @@ public final class HandControllerTracker {
                 outCtrl.reset();
                 outDet.clear();
             } else {
-                // Keep short coasting pose to avoid flicker on fast movement
                 outCtrl.tracked = true;
             }
             return;
         }
 
         float areaRatio = (float) blob.area / N;
-        // Monocular depth estimate: hand occupying ~6% frame ≈ 0.35m, ~1.5% ≈ 0.72m
-        float estDepth = clamp(0.088f / (float) Math.sqrt(Math.max(0.004f, areaRatio)), 0.24f, 0.95f);
+        float estDepth = clamp(0.092f / (float) Math.sqrt(Math.max(0.003f, areaRatio)), 0.25f, 0.90f);
+        float estScale = clamp((float) Math.sqrt(areaRatio / 0.032f), 0.78f, 1.30f);
 
-        float alpha = prevTracked[idx] ? 0.35f : 1.0f;
+        float alpha = prevTracked[idx] ? 0.40f : 1.0f;
         smoothCx[idx] = lerp(smoothCx[idx], blob.cx, alpha);
         smoothCy[idx] = lerp(smoothCy[idx], blob.cy, alpha);
-        smoothDepth[idx] = lerp(smoothDepth[idx], estDepth, alpha * 0.7f);
-        smoothArea[idx] = lerp(smoothArea[idx], areaRatio, 0.2f);
-        smoothAngle[idx] = lerp(smoothAngle[idx], blob.angleRad, alpha);
+        smoothDepth[idx] = lerp(smoothDepth[idx], estDepth, alpha * 0.65f);
+        smoothArea[idx] = lerp(smoothArea[idx], areaRatio, 0.18f);
+        smoothAngle[idx] = lerp(smoothAngle[idx], blob.angleRad, alpha * 0.6f);
+        smoothScale[idx] = lerp(smoothScale[idx], estScale, 0.25f);
         prevTracked[idx] = true;
-        holdFrames[idx] = 5;
+        holdFrames[idx] = 8;
 
-        // Classify hand gesture -> VR controller trigger/grip/buttons
+        // Classify hand gesture -> VR controller trigger/grip/buttons + natural 5-finger curls
         float rawTrigger = 0f;
         float rawGrip = 0f;
-        int gesture = ControllerState.GESTURE_OPEN;
+        int gesture;
         int buttons = 0;
 
+        float[] targetCurls = new float[5]; // thumb, index, middle, ring, pinky
         float aspect = (float) (blob.maxY - blob.minY + 1) / Math.max(1f, blob.maxX - blob.minX + 1);
-        boolean areaDrop = areaRatio < smoothArea[idx] * 0.82f;
+        boolean areaDrop = areaRatio < smoothArea[idx] * 0.84f;
 
-        if (blob.compactness > 0.66f && blob.tipCount <= 1) {
-            // Compact rounded silhouette -> Fist / Grab
+        if (blob.compactness > 0.65f && blob.tipCount <= 1) {
+            // Fist / Grab
             gesture = ControllerState.GESTURE_FIST;
-            rawGrip = clamp((blob.compactness - 0.50f) * 3.0f, 0f, 1f);
+            rawGrip = clamp((blob.compactness - 0.48f) * 3.0f, 0.55f, 1f);
             rawTrigger = 0.65f * rawGrip;
             buttons |= ControllerState.BTN_GRIP_TOUCH | ControllerState.BTN_GRIP_CLICK;
-            if (rawTrigger > 0.5f) buttons |= ControllerState.BTN_TRIGGER_TOUCH;
-        } else if (blob.tipCount == 1 && aspect > 1.1f) {
-            // Single extended fingertip -> Point / aim trigger
+            targetCurls[0] = 0.75f;
+            targetCurls[1] = 0.95f;
+            targetCurls[2] = 0.98f;
+            targetCurls[3] = 0.98f;
+            targetCurls[4] = 0.98f;
+        } else if (blob.tipCount == 1 && aspect > 1.05f) {
+            // Point (index extended, others curled!)
             gesture = ControllerState.GESTURE_POINT;
-            rawTrigger = areaDrop ? 0.95f : 0.45f;
+            rawTrigger = areaDrop ? 0.92f : 0.35f;
             buttons |= ControllerState.BTN_TRIGGER_TOUCH;
-            if (rawTrigger > 0.75f) buttons |= ControllerState.BTN_TRIGGER_CLICK;
-        } else if (blob.tipCount == 2 || (blob.compactness > 0.54f && blob.tipCount <= 3)) {
-            // Two peaks or pinching contraction -> Index pinch (Trigger!)
+            if (rawTrigger > 0.72f) buttons |= ControllerState.BTN_TRIGGER_CLICK;
+            targetCurls[0] = 0.55f;
+            targetCurls[1] = 0.04f;
+            targetCurls[2] = 0.92f;
+            targetCurls[3] = 0.94f;
+            targetCurls[4] = 0.96f;
+        } else if (blob.tipCount == 2 || (blob.compactness > 0.55f && blob.tipCount <= 3)) {
+            // Index pinch (thumb + index touch, other fingers relaxed/slightly open)
             gesture = ControllerState.GESTURE_PINCH_INDEX;
-            rawTrigger = clamp(0.65f + (blob.compactness - 0.48f) * 2.0f, 0.5f, 1f);
+            rawTrigger = clamp(0.70f + (blob.compactness - 0.48f) * 1.8f, 0.60f, 1f);
             buttons |= ControllerState.BTN_TRIGGER_TOUCH | ControllerState.BTN_TRIGGER_CLICK;
+            targetCurls[0] = 0.62f;
+            targetCurls[1] = 0.68f;
+            targetCurls[2] = 0.25f;
+            targetCurls[3] = 0.28f;
+            targetCurls[4] = 0.32f;
         } else if (smoothCy[idx] < 0.20f && blob.tipCount >= 4) {
-            // Open palm held high in view -> Menu / System toggle gesture
+            // Open palm raised high -> Menu button
             gesture = ControllerState.GESTURE_PALM_MENU;
             buttons |= ControllerState.BTN_MENU;
+            for (int f = 0; f < 5; f++) targetCurls[f] = 0.02f;
         } else if (blob.tipCount == 3) {
-            // Three extended peaks -> Middle pinch / secondary button
+            // Three fingers / middle pinch
             gesture = ControllerState.GESTURE_PINCH_MIDDLE;
-            rawGrip = 0.85f;
+            rawGrip = 0.80f;
             buttons |= ControllerState.BTN_GRIP_TOUCH | ControllerState.BTN_GRIP_CLICK | ControllerState.BTN_PRIMARY;
+            targetCurls[0] = 0.45f;
+            targetCurls[1] = 0.08f;
+            targetCurls[2] = 0.12f;
+            targetCurls[3] = 0.82f;
+            targetCurls[4] = 0.88f;
         } else {
+            // Open palm! All 5 fingers naturally extended
             gesture = ControllerState.GESTURE_OPEN;
+            float spreadCurl = clamp(0.30f - blob.tipCount * 0.055f, 0.02f, 0.22f);
+            for (int f = 0; f < 5; f++) targetCurls[f] = spreadCurl;
         }
 
-        // Virtual thumbstick when pinching index and moving laterally relative to pinch anchor
+        // Smooth individual finger curls for silky-smooth 3D virtual hand animation
+        for (int f = 0; f < 5; f++) {
+            smoothCurls[idx][f] = lerp(smoothCurls[idx][f], targetCurls[f], 0.38f);
+        }
+
+        // Virtual thumbstick during index pinch
         if ((buttons & ControllerState.BTN_TRIGGER_CLICK) != 0) {
             if (smoothTrig[idx] < 0.5f) {
                 anchorX[idx] = smoothCx[idx];
@@ -373,15 +456,15 @@ public final class HandControllerTracker {
             outCtrl.thumbY *= 0.6f;
         }
 
-        smoothTrig[idx] = lerp(smoothTrig[idx], rawTrigger, 0.45f);
-        smoothGrip[idx] = lerp(smoothGrip[idx], rawGrip, 0.45f);
+        smoothTrig[idx] = lerp(smoothTrig[idx], rawTrigger, 0.42f);
+        smoothGrip[idx] = lerp(smoothGrip[idx], rawGrip, 0.42f);
 
-        // Project normalized 2D image coordinates to HMD-local OpenVR coordinates (+X right, +Y up, -Z forward)
+        // Project 2D camera coords into HMD-local OpenVR 3D space (+X right, +Y up, -Z forward)
         float ndcX = (smoothCx[idx] - 0.5f) * 2f;
         float ndcY = (0.5f - smoothCy[idx]) * 2f;
         float d = smoothDepth[idx];
-        float localX = ndcX * TAN_HALF_H * d * (0.85f + 0.15f * sensitivity);
-        float localY = ndcY * TAN_HALF_V * d * (0.85f + 0.15f * sensitivity) - 0.04f; // offset below eye line
+        float localX = ndcX * TAN_HALF_H * d * (0.90f + 0.10f * sensitivity);
+        float localY = ndcY * TAN_HALF_V * d * (0.90f + 0.10f * sensitivity) - 0.03f;
         float localZ = -d;
 
         headPose.rotateVector(localX, localY, localZ, tmpVec);
@@ -392,12 +475,11 @@ public final class HandControllerTracker {
         outCtrl.py = headPose.py + tmpVec[1];
         outCtrl.pz = headPose.pz + tmpVec[2];
 
-        // Controller orientation = head orientation * small local wrist tilt quaternion
-        float pitch = clamp(ndcY * 0.35f, -0.5f, 0.5f);
-        float yaw = clamp(-ndcX * 0.45f, -0.6f, 0.6f);
-        float roll = clamp(smoothAngle[idx] * 0.5f, -0.8f, 0.8f);
+        // Orientation matching real hand roll/pitch/yaw in front of rear camera
+        float pitch = clamp(ndcY * 0.35f, -0.55f, 0.55f);
+        float yaw = clamp(-ndcX * 0.45f, -0.65f, 0.65f);
+        float roll = clamp((smoothAngle[idx] + (float) Math.PI * 0.5f) * 0.35f, -0.9f, 0.9f);
         eulerToQuat(pitch, yaw, roll, tmpQuat);
-        float[] worldQ = new float[4];
         HeadPose.quatMul(
                 headPose.qx, headPose.qy, headPose.qz, headPose.qw,
                 tmpQuat[0], tmpQuat[1], tmpQuat[2], tmpQuat[3],
@@ -409,16 +491,9 @@ public final class HandControllerTracker {
 
         outCtrl.trigger = smoothTrig[idx];
         outCtrl.grip = smoothGrip[idx];
+        System.arraycopy(smoothCurls[idx], 0, outCtrl.fingerCurls, 0, 5);
 
-        // Finger curl estimates for SteamVR skeletal input
-        float baseCurl = gesture == ControllerState.GESTURE_FIST ? 0.95f : (1f - Math.min(1f, blob.tipCount / 5f));
-        outCtrl.fingerCurls[0] = clamp(gesture == ControllerState.GESTURE_PINCH_INDEX ? 0.7f : baseCurl, 0f, 1f);
-        outCtrl.fingerCurls[1] = clamp(smoothTrig[idx], 0f, 1f);
-        outCtrl.fingerCurls[2] = clamp(smoothGrip[idx], 0f, 1f);
-        outCtrl.fingerCurls[3] = clamp(baseCurl, 0f, 1f);
-        outCtrl.fingerCurls[4] = clamp(baseCurl, 0f, 1f);
-
-        // Fill 2D overlay metadata for preview / HUD
+        // Fill overlay & 3D virtual hand metadata
         outDet.active = true;
         outDet.isRight = isRight;
         outDet.cx = smoothCx[idx];
@@ -431,12 +506,14 @@ public final class HandControllerTracker {
         outDet.compactness = blob.compactness;
         outDet.wristAngleRad = smoothAngle[idx];
         outDet.estimatedDepthM = d;
+        outDet.handScale = smoothScale[idx];
         outDet.gesture = gesture;
         outDet.trigger = outCtrl.trigger;
         outDet.grip = outCtrl.grip;
         outDet.tipCount = blob.tipCount;
         System.arraycopy(blob.tipX, 0, outDet.tipX, 0, blob.tipCount);
         System.arraycopy(blob.tipY, 0, outDet.tipY, 0, blob.tipCount);
+        System.arraycopy(smoothCurls[idx], 0, outDet.fingerCurls, 0, 5);
     }
 
     private static void copyBlob(Blob src, Blob dst) {
@@ -449,10 +526,10 @@ public final class HandControllerTracker {
         dst.cy = src.cy;
         dst.angleRad = src.angleRad;
         dst.compactness = src.compactness;
-        dst.edgeCount = src.edgeCount;
         dst.tipCount = src.tipCount;
         System.arraycopy(src.tipX, 0, dst.tipX, 0, 5);
         System.arraycopy(src.tipY, 0, dst.tipY, 0, 5);
+        System.arraycopy(src.tipAng, 0, dst.tipAng, 0, 5);
     }
 
     private static void eulerToQuat(float pitch, float yaw, float roll, float[] out) {
